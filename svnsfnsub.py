@@ -34,7 +34,7 @@ import argparse
 import svnpubsub.logger
 from time import sleep
 from io import StringIO
-from svnpubsub.client import Commit
+from svnpubsub.client import Commit, commits_url, PURPOSE_ENV
 from svnpubsub.daemon import Daemon, DaemonTask
 from svnpubsub.bgworker import BackgroundJob
 from botocore.exceptions import ClientError
@@ -126,8 +126,8 @@ class Job(BackgroundJob):
 
 class Task(DaemonTask):
 
-    def __init__(self):
-        super().__init__(urls=["http://%s:%d/commits" % (HOST, PORT)])
+    def __init__(self, purpose=None):
+        super().__init__(urls=[commits_url(HOST, PORT, [purpose])])
 
     def start(self):
         logging.info('Daemon started.')
@@ -189,6 +189,8 @@ def main():
     parser.add_argument('--ssm-prefix', help='aws ssm prefix used to retrieve the CLOUDID from the parameter store')
     parser.add_argument('--cloudid', help='aws cloud-id which overrides retrieving it from ssm parameter store or repository name')
     parser.add_argument('--domain', help='domain name used to build the payload itemid (default: %s)' % DOMAIN)
+    parser.add_argument('--purpose', default=os.environ.get(PURPOSE_ENV),
+                        help='also process commits replayed with this purpose (default: $%s)' % PURPOSE_ENV)
     parser.add_argument('--logfile', help='a filename for logging if stdout is not the desired output')
     parser.add_argument('--pidfile', help='the PID file where the process PID will be written to')
     parser.add_argument('--uid', help='switch to this UID before running')
@@ -257,7 +259,7 @@ def main():
                     logfile='/dev/null',
                     pidfile=os.path.abspath(args.pidfile) if args.pidfile else None,
                     umask=args.umask,
-                    task=Task())
+                    task=Task(purpose=args.purpose))
     if args.daemon:
         # Daemonize the process and call sys.exit() with appropriate code
         daemon.daemonize_exit()

@@ -51,6 +51,13 @@
 #   messages about that repository.  The repository can be * and then you
 #   will receive messages about all repositories.
 #
+#   Notifications can carry a 'purpose', e.g. when replaying old commits. These
+#   are only sent to clients that asked for that purpose, in addition to all
+#   notifications without a purpose:
+#       /commits?purpose=indexing
+#       /commits?purpose=indexing,thumbnail
+#       /commits?purpose=*
+#
 # Example Pub clients:
 #   curl -T revinfo.json -i http://127.0.0.1:2069/commits
 #
@@ -79,6 +86,9 @@ from twisted.python import log
 import time
 
 class Notification(object):
+    # Class attribute, i.e. not rendered unless the notification has a purpose.
+    purpose = None
+
     def __init__(self, r):
         self.__dict__.update(r)
         if not self.check_value('repository'):
@@ -89,6 +99,9 @@ class Notification(object):
             raise ValueError('Invalid Format Value')
         if not self.check_value('id'):
             raise ValueError('Invalid ID Value')
+        purpose = r.get('purpose')
+        if 'purpose' in r and not (isinstance(purpose, str) and purpose):
+            raise ValueError('Invalid Purpose Value')
 
     def check_value(self, k):
         return hasattr(self, k) and self.__dict__[k]
@@ -121,9 +134,10 @@ class Commit(Notification):
             paths_changed = " %d paths changed" % len(self.changed)
         except:
             paths_changed = ""
-        return "commit %s:%s repo '%s' id '%s'%s" % (
+        purpose = " purpose '%s'" % self.purpose if self.purpose else ""
+        return "commit %s:%s repo '%s' id '%s'%s%s" % (
             self.type, self.format, self.repository, self.id,
-            paths_changed)
+            paths_changed, purpose)
 
 class Metadata(Notification):
     KIND = 'METADATA'
@@ -142,13 +156,14 @@ class Metadata(Notification):
 HEARTBEAT_TIME = 15
 
 class Client(object):
-    def __init__(self, pubsub, r, kind, type, repository):
+    def __init__(self, pubsub, r, kind, type, repository, purposes=frozenset()):
         self.pubsub = pubsub
         r.notifyFinish().addErrback(self.finished)
         self.r = r
         self.kind = kind
         self.type = type
         self.repository = repository
+        self.purposes = purposes
         self.alive = True
         log.msg("OPEN: %s:%d (%d clients online)"% (r.getClientIP(), r.client.port, pubsub.cc()+1))
 
@@ -168,6 +183,9 @@ class Client(object):
             return False
 
         if self.repository and self.repository != notification.repository:
+            return False
+
+        if notification.purpose and not self.purposes & {notification.purpose, '*'}:
             return False
 
         return True
@@ -258,7 +276,8 @@ class SvnPubSub(resource.Resource):
 
         # type is the first part of the path, typically 'commits' (mandatory)
         # repository is the second part of the path (optional)
-        uri = request.uri.decode("utf-8").split('/')
+        # the query string is not part of the path
+        uri = request.uri.decode("utf-8").split('?')[0].split('/')
         uri_len = len(uri)
         if uri_len < 2 or uri_len > 4:
             request.setResponseCode(400)
@@ -281,11 +300,16 @@ class SvnPubSub(resource.Resource):
         if repository == '*':
           repository = None
 
+        # Purposes, comma separated and/or repeated (optional)
+        purposes = frozenset(purpose
+                             for value in request.args.get(b'purpose', [])
+                             for purpose in value.decode("utf-8").split(',') if purpose)
+
         c = None
         if accept == 'text/event-stream':
-            c = ClientSse(self, request, kind, type, repository)
+            c = ClientSse(self, request, kind, type, repository, purposes)
         else:
-            c = ClientJson(self, request, kind, type, repository)
+            c = ClientJson(self, request, kind, type, repository, purposes)
         self.clients.append(c)
         c.start()
         return twisted.web.server.NOT_DONE_YET
@@ -293,9 +317,12 @@ class SvnPubSub(resource.Resource):
     def notifyAll(self, notification):
         log.msg("%s: %s (%d clients)"
                 % (notification.KIND, notification.render_log(), self.cc()))
+        count = 0
         for client in self.clients:
             if client.interested_in(notification):
                 client.write_notification(notification)
+                count += 1
+        return count
 
     def render_PUT(self, request):
         request.setHeader('content-type', 'text/plain')
@@ -309,13 +336,15 @@ class SvnPubSub(resource.Resource):
         try:
             data = json.loads(input)
             notification = self.__notification_class(data)
-            self.notifyAll(notification)
+            count = self.notifyAll(notification)
+            # Lets the publisher detect that nobody subscribes to the purpose.
+            request.setHeader('X-SVNPubSub-Notified', str(count))
             return b"Ok"
         except ValueError as e:
             request.setResponseCode(400)
             errstr = str(e)
-            log.msg("%s: failed due to: %s" % (notification.KIND, errstr))
-            return errstr
+            log.msg("%s: failed due to: %s" % (self.__notification_class.KIND, errstr))
+            return errstr.encode("utf-8")
 
 
 def svnpubsub_server():

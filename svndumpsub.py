@@ -27,6 +27,7 @@
 #
 
 from io import BytesIO
+import itertools
 import subprocess
 import threading
 import sys
@@ -368,8 +369,8 @@ class JobMultiLoad(JobMulti):
 
 class BigDoEverythingClasss(object):
     #removed the config object from __init__.
-    def __init__(self):
-        self.streams = ["http://%s:%d/commits" %(HOST, PORT)]
+    def __init__(self, purpose=None):
+        self.streams = [svnpubsub.client.commits_url(HOST, PORT, [purpose])]
 
         self.hook = None
         self.svnbin = SVNADMIN
@@ -411,6 +412,8 @@ class BackgroundWorker(threading.Thread):
         self.svnbin = svnbin
         self.hook = hook
         self.q = queue.PriorityQueue()
+        # Tie-breaker for equal revisions, jobs can not be compared.
+        self.sequence = itertools.count()
 
         self.has_started = False
 
@@ -418,7 +421,7 @@ class BackgroundWorker(threading.Thread):
         while True:
             # This will block until something arrives
             tuple = self.q.get()
-            job = tuple[1]
+            job = tuple[-1]
 
             # Warn if the queue is too long.
             # (Note: the other thread might have added entries to self.q
@@ -447,7 +450,7 @@ class BackgroundWorker(threading.Thread):
             self.start()
             self.has_started = True
 
-        self.q.put((job.rev, job))
+        self.q.put((job.rev, next(self.sequence), job))
 
     def _validate(self, job, boot=False):
         "Validate the specific job."
@@ -634,6 +637,8 @@ def main(args):
                     help='name of S3 bucket where dumps will be stored')
     parser.add_option('--cloudid',
                     help='AWS cloud-id')
+    parser.add_option('--purpose', default=os.environ.get(svnpubsub.client.PURPOSE_ENV),
+                    help='also process commits replayed with this purpose (default: $%s)' % svnpubsub.client.PURPOSE_ENV)
 
     options, extra = parser.parse_args(args)
 
@@ -650,7 +655,7 @@ def main(args):
         if options.daemon and not options.pidfile:
             parser.error('PIDFILE is required when running as a daemon')
 
-        bdec = BigDoEverythingClasss()
+        bdec = BigDoEverythingClasss(options.purpose)
 
         # We manage the logfile ourselves (along with possible rotation). The
         # daemon process can just drop stdout/stderr into /dev/null.

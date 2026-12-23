@@ -33,7 +33,7 @@ import boto3
 import logging
 import argparse
 import svnpubsub.logger
-from svnpubsub.client import Commit
+from svnpubsub.client import Commit, commits_url
 from svnpubsub.daemon import Daemon, DaemonTask
 from svnpubsub.bgworker import BackgroundJob
 from botocore.exceptions import ClientError
@@ -71,8 +71,13 @@ class Job(BackgroundJob):
             return
         sqs = boto3.resource('sqs')
         for suffix, queues in SQS_QUEUES.items():
-            commit = copy.deepcopy(self.commit)
             config = SQS_QUEUES[suffix]
+            # A replayed commit is only sent to the queues with the same purpose
+            purpose = getattr(self.commit, 'purpose', None)
+            if purpose and purpose != config.get('purpose'):
+                logging.debug("Skipping r%d from %s for queue %s: replayed for %s.", self.rev, self.repo, suffix, purpose)
+                continue
+            commit = copy.deepcopy(self.commit)
             message_type = config.get('type', 'commit')
             extensions = config.get('extensions', [])
             # Filter changed paths by extensions if specified
@@ -111,7 +116,12 @@ class Job(BackgroundJob):
             }
             if fifo:
                 message['MessageGroupId'] = SQS_MESSAGE_GROUP_ID
-                message['MessageDeduplicationId'] = "{}/r{}".format(self.repo, self.rev)
+                deduplication_id = "{}/r{}".format(self.repo, self.rev)
+                purpose = getattr(commit, 'purpose', None)
+                if purpose:
+                    # Replaying shortly after the commit must not be dropped as a duplicate
+                    deduplication_id += "/{}".format(purpose)
+                message['MessageDeduplicationId'] = deduplication_id
             response = queue.send_message(**message)
             if changed is not None:
                 logging.info("Posted %s of r%d from %s to: %s", list(changed.keys())[0], self.rev, self.repo, name)
@@ -125,7 +135,8 @@ class Job(BackgroundJob):
 class Task(DaemonTask):
 
     def __init__(self):
-        super().__init__(urls=["http://%s:%d/commits" % (HOST, PORT)], excluded_repos=EXCLUDED_REPOS)
+        purposes = sorted({config['purpose'] for config in SQS_QUEUES.values() if config.get('purpose')})
+        super().__init__(urls=[commits_url(HOST, PORT, purposes)], excluded_repos=EXCLUDED_REPOS)
 
     def start(self):
         logging.info('Daemon started.')
@@ -184,7 +195,8 @@ def main():
     parser.add_argument('--daemon', action='store_true', help='run as a background daemon')
     parser.add_argument('--umask', help='set this (octal) UMASK before running')
     parser.add_argument('--queues', type=parse_queues, required=True,
-                        help='JSON object or @filepath mapping queue suffixes to configuration with "type" (commit/item) and optional "extensions" array')
+                        help='JSON object or @filepath mapping queue suffixes to configuration with "type" (commit/item), optional "extensions" array '
+                             'and optional "purpose" (also send commits replayed with this purpose)')
     parser.add_argument('--log-level', type=int, default=logging.INFO,
                         help='log level (DEBUG: %d | INFO: %d | WARNING: %d | ERROR: %d | CRITICAL: %d) (default: %d)' %
                              (logging.DEBUG, logging.INFO, logging.WARNING, logging.ERROR, logging.CRITICAL, logging.INFO))
@@ -210,6 +222,10 @@ def main():
             parser.error(f'Queue "{queue}" must have a "type" field (commit or item)')
         if message_type not in ['commit', 'item']:
             parser.error(f'Queue "{queue}" type must be either "commit" or "item", got: {message_type}')
+
+        purpose = config.get('purpose')
+        if purpose is not None and not (isinstance(purpose, str) and purpose):
+            parser.error(f'Queue "{queue}" purpose must be a non-empty string')
 
         extensions = config.get('extensions')
         if extensions is not None:
