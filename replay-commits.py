@@ -20,7 +20,19 @@ SVNLOOK="/usr/bin/svnlook"
 HOST="127.0.0.1"
 PORT=2069
 
+# Why the commits are replayed. Only subscribers configured with the same purpose
+# get them. The server and the subscribers accept any name, i.e. adding a purpose
+# requires changing only this list and the configuration of the subscribers.
+PURPOSES = {
+    'backup': 'dump the revisions',
+    'thumbnail': 'generate thumbnails',
+    'indexing': 'index the revisions',
+    'build': 'build applications',
+    'event': 'start event workflows',
+}
+
 import argparse
+import sys
 
 try:
     import simplejson as json
@@ -64,14 +76,27 @@ def svnlook_youngest(repo):
     data = svnlook(cmd, universal_newlines=True).split("\n")
     return data[0].strip()
 
+def check_server():
+    # A server without support for purposes would send the commits to all subscribers.
+    # It also fails to parse a query string, i.e. does not respond with an event stream.
+    url = "http://%s:%d/commits?purpose=" % (HOST, PORT)
+    try:
+        urllib.request.urlopen(url, timeout=10).close()
+    except urllib.error.HTTPError as e:
+        sys.exit("The running svnpubsub server does not support purposes, upgrade and restart it (%s)." % e)
+    except OSError as e:
+        sys.exit("Failed to connect to the svnpubsub server: %s" % e)
+
 def do_put(body):
     opener = urllib.request.build_opener(urllib.request.HTTPHandler)
     request = urllib.request.Request("http://%s:%d/commits" % (HOST, PORT), data=body)
     request.add_header('Content-Type', 'application/json')
     request.get_method = lambda: 'PUT'
-    url = opener.open(request)
+    with opener.open(request) as response:
+        # Number of subscribers that were sent the commit
+        return int(response.headers['X-SVNPubSub-Notified'])
 
-def do_process(repo, revision):
+def do_process(repo, revision, purpose):
     print(f"{repo} (r{revision})...", end="")
     revision = revision.lstrip('r')
     i = svnlook_info(repo, revision)
@@ -86,15 +111,19 @@ def do_process(repo, revision):
         'committer': i['author'],
         'log': i['log'],
         'date': i['date'],
+        'purpose': purpose,
     }
     data['changed'].update(svnlook_changed(repo, revision))
     body = str.encode(json.dumps(data))
-    do_put(body)
+    if not do_put(body):
+        print("FAILED")
+        sys.exit("No subscriber with purpose '%s', stopped at r%s." % (purpose, revision))
     print("OK")
 
-def main(repo, from_rev, to_rev):
+def main(repo, from_rev, to_rev, purpose):
+    check_server()
     for i in range(from_rev, to_rev + 1):
-        do_process(repo, str(i))
+        do_process(repo, str(i), purpose)
 
 
 if __name__ == "__main__":
@@ -103,6 +132,10 @@ if __name__ == "__main__":
     parser.add_argument('--repo', required=True, help='the repository name')
     parser.add_argument('--from-rev', required=True, help='the revision to start from')
     parser.add_argument('--to-rev', help='the revision to end at (default: HEAD)')
+
+    parser.add_argument('--purpose', required=True, choices=PURPOSES,
+                        help='only subscribers with this purpose get the commits: %s' %
+                             ', '.join('%s (%s)' % p for p in PURPOSES.items()))
 
     args = parser.parse_args()
 
@@ -116,6 +149,6 @@ if __name__ == "__main__":
     if from_rev > to_rev:
         parser.error("--from-rev must be less than or equal to --to-rev")
 
-    main(repo, from_rev, to_rev)
+    main(repo, from_rev, to_rev, args.purpose)
 
 

@@ -24,6 +24,9 @@
 #
 # On startup  svnauthzsub starts listening to commits in all repositories.
 #
+# DEPRECATED: do not use in new installations, will be removed.
+# Does not support replayed commits, see replay-commits.py.
+#
 
 import os
 import re
@@ -243,6 +246,7 @@ class Task(DaemonTask):
 
     def start(self):
         logging.info('Daemon started.')
+        logging.warning('svnauthzsub is deprecated and will be removed.')
 
     def commit(self, url: str, commit: Commit):
         if "access.accs" in commit.changed:
@@ -257,7 +261,7 @@ def main():
     global OUTPUT_DIR, HOST
     access_accs = None
 
-    parser = argparse.ArgumentParser(description='An SvnPubSub client that monitors the access.accs and regenerates the apache config file.')
+    parser = argparse.ArgumentParser(description='DEPRECATED. An SvnPubSub client that monitors the access.accs and regenerates the apache config file.')
 
     parser.add_argument('--host', help='host name used to subscribe to events (default: %s)' % HOST)
     parser.add_argument('--validate', action='store_true', help='validate the access file provided via INPUT or through STDIN and exit')

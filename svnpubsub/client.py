@@ -57,6 +57,20 @@ RECONNECT_DELAY = 25.0
 STALE_DELAY = 60.0
 
 
+# Environment variable with the default for the --purpose option of the
+# subscribers. Ignored by versions without the option, i.e. safe to always set.
+PURPOSE_ENV = 'SVNPUBSUB_PURPOSE'
+
+
+def commits_url(host, port, purposes=()):
+  """URL of the commit stream, including replayed commits with these purposes."""
+  url = 'http://%s:%d/commits' % (host, port)
+  purposes = [urllib.parse.quote(p, safe=',*') for p in purposes if p]
+  if purposes:
+    url += '?purpose=' + ','.join(purposes)
+  return url
+
+
 class SvnpubsubClientException(Exception):
   pass
 

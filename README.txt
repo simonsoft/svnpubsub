@@ -23,6 +23,30 @@ Installation instructions:
    (eg svnwcsub.py, svnpubsub/client.py,
        'curl -sN http://${hostname}:2069/commits')
 
+Replaying commits:
+
+    replay-commits.py --repo /srv/cms/svn/demo --from-rev 100 --to-rev 200 --purpose indexing
+
+The purpose is required and is added to the commit as "purpose". The server only
+sends such commits to subscribers that asked for the purpose:
+
+    curl -sN 'http://127.0.0.1:2069/commits?purpose=indexing'
+
+They still get all normal commits, which have no purpose. Subscribers without a
+purpose never get replayed commits. The available purposes are defined only in
+replay-commits.py. Configure the subscribers with:
+
+- svndumpsub, svnsfnsub, svnbuildsub: --purpose NAME, or the environment variable
+  SVNPUBSUB_PURPOSE (ignored by versions without the option).
+- svnsqssub: "purpose" of each queue in --queues, e.g.
+  {"thumbnail-commit-v1": {"type": "item", "purpose": "thumbnail"}}
+
+Restart the svnpubsub server before the subscribers when upgrading: an older
+server rejects subscriptions with a purpose. The subscribers retry until it has
+been restarted, but miss the commits made in the meantime.
+
+svnauthzsub is deprecated and does not support replayed commits.
+
 AWS subscriber state isolation:
 
 The Step Functions subscriber previously shared its failed-path list between
@@ -43,7 +67,7 @@ formats and FIFO commit metadata are unchanged.
 
 Unit tests:
 
-Use Python 3.10 or 3.11 with boto3 installed. The existing subscriber client
+Use Python 3.10 or 3.11 with boto3 and twisted installed. The existing subscriber client
 imports asyncore/asynchat, which are unavailable in Python 3.12 and later.
 
     python -m unittest discover -p '*test.py' -v

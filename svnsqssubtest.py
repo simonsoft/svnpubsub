@@ -3,7 +3,7 @@ import unittest
 from itertools import permutations
 from unittest.mock import Mock, patch
 from svnpubsub.client import Commit
-from svnsqssub import Job
+from svnsqssub import Job, Task
 
 
 class SvnSqsSubTestCase(unittest.TestCase):
@@ -76,6 +76,28 @@ class SvnSqsSubTestCase(unittest.TestCase):
             MessageBody=self.commit.dumps(), MessageAttributes=attributes,
             MessageGroupId='commit', MessageDeduplicationId='demo/r42'
         )
+
+    def test_replayed_commit_is_only_sent_to_queues_with_the_purpose(self):
+        self.commit.purpose = 'indexing'
+        queue = self.sqs.get_queue_by_name.return_value
+        with patch('svnsqssub.SQS_QUEUES', {
+            'thumbnail': {'type': 'item', 'purpose': 'thumbnail'},
+            'other': {'type': 'commit'},
+            'indexing.fifo': {'type': 'commit', 'purpose': 'indexing'}
+        }):
+            self.assertEqual(Task().urls, ['http://127.0.0.1:2069/commits?purpose=indexing,thumbnail'])
+            Job(self.commit).run()
+
+        self.sqs.get_queue_by_name.assert_called_once_with(QueueName='cms-test-indexing.fifo')
+        queue.send_message.assert_called_once_with(
+            MessageBody=self.commit.dumps(), MessageAttributes={},
+            MessageGroupId='commit', MessageDeduplicationId='demo/r42/indexing'
+        )
+
+    def test_normal_commit_is_sent_to_queues_with_a_purpose(self):
+        with patch('svnsqssub.SQS_QUEUES', {'indexing': {'type': 'commit', 'purpose': 'indexing'}}):
+            Job(self.commit).run()
+        self.sqs.get_queue_by_name.assert_called_once_with(QueueName='cms-test-indexing')
 
 
 if __name__ == '__main__':
